@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 
-from nexora.models import Message, Project
+from nexora.models import Conversation, Message, Project
 
 
 def _now() -> str:
@@ -25,6 +25,7 @@ class Storage:
     def _connection(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.database_file, timeout=10)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
         try:
             yield connection
             connection.commit()
@@ -60,6 +61,10 @@ class Storage:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
+                CREATE INDEX IF NOT EXISTS idx_conversations_project_updated
+                    ON conversations(project_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_messages_conversation
+                    ON messages(conversation_id, id);
                 """
             )
 
@@ -107,6 +112,57 @@ class Storage:
                 (project_id, title.strip() or "New task", timestamp, timestamp),
             )
             return int(cursor.lastrowid)
+
+    def list_conversations(self, project_id: int) -> list[Conversation]:
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    conversations.*,
+                    COUNT(messages.id) AS message_count,
+                    COALESCE((
+                        SELECT recent.content
+                        FROM messages AS recent
+                        WHERE recent.conversation_id = conversations.id
+                        ORDER BY recent.id DESC
+                        LIMIT 1
+                    ), '') AS last_message
+                FROM conversations
+                LEFT JOIN messages ON messages.conversation_id = conversations.id
+                WHERE conversations.project_id = ?
+                GROUP BY conversations.id
+                ORDER BY conversations.updated_at DESC, conversations.id DESC
+                """,
+                (project_id,),
+            ).fetchall()
+        return [Conversation(**dict(row)) for row in rows]
+
+    def rename_conversation(self, conversation_id: int, project_id: int, title: str) -> None:
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Task name cannot be empty.")
+        if len(clean_title) > 120:
+            raise ValueError("Task name must be 120 characters or fewer.")
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE conversations
+                SET title = ?, updated_at = ?
+                WHERE id = ? AND project_id = ?
+                """,
+                (clean_title, _now(), conversation_id, project_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("That task no longer exists in this project.")
+
+    def delete_conversation(self, conversation_id: int, project_id: int) -> None:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE id = ? AND project_id = ?",
+                (conversation_id, project_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("That task no longer exists in this project.")
 
     def save_message(self, conversation_id: int, message: Message) -> None:
         with self._lock, self._connection() as connection:

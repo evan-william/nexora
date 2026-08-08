@@ -37,6 +37,15 @@ keeps a strong reference to both the worker and its thread until completion.
 Follow-up prompts are queued in the workspace and start sequentially against the
 same selected project.
 
+Projects, task titles, and visible user/assistant messages are persisted in the
+local SQLite database. Selecting a project opens its most recently updated task,
+and the same messages are supplied as Gemini context when the user continues it.
+Starting a new task clears only the active context; it never deletes prior task
+history. In-flight API calls and queued prompts remain session-scoped.
+Task titles can be renamed in place. Deleting a task removes its conversation
+and messages in one foreign-key-cascaded SQLite transaction; project files and
+generated assets are deliberately outside that deletion scope.
+
 Shell commands use a session-scoped approval policy. The default pauses the
 worker and asks before every command. A clearly warned Full access option can
 auto-approve commands for new tasks in the current app session; it is never

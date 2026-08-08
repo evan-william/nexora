@@ -2,6 +2,7 @@ import os
 import time
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -89,6 +90,51 @@ def test_workspace_worker_survives_and_runs_queued_prompts(tmp_path: Path) -> No
     scroll_bar = page.scroll.verticalScrollBar()
     assert scroll_bar.value() == scroll_bar.maximum()
     page.close()
+
+    resumed = WorkspacePage(
+        service=FakeAgentService(),
+        models=[model],
+        selected_model=model,
+        storage=storage,
+        settings=SettingsStore(paths),
+    )
+    app.processEvents()
+    assert resumed.conversation_list.count() == 1
+    assert resumed.conversation_id is not None
+    assert [(message.role, message.content) for message in resumed.messages] == [
+        ("user", "first task"),
+        ("assistant", "Finished: first task"),
+        ("user", "second task"),
+        ("assistant", "Finished: second task"),
+    ]
+    assert "resumed 4 messages" in resumed.task_status.text()
+
+    resumed.new_task()
+    assert resumed.messages == []
+    assert resumed.conversation_id is None
+    assert resumed.conversation_list.count() == 1
+    resumed.conversation_list.setCurrentRow(0)
+    app.processEvents()
+    assert len(resumed.messages) == 4
+
+    with patch(
+        "nexora.ui.main_window.QInputDialog.getText",
+        return_value=("Renamed workflow", True),
+    ):
+        resumed._rename_selected_conversation()
+    assert storage.list_conversations(resumed.project.id)[0].title == "Renamed workflow"
+    assert resumed.conversation_list.count() == 1
+    assert resumed.rename_task_action.shortcut().toString() == "F2"
+
+    conversation = resumed._current_conversation()
+    assert conversation is not None
+    resumed._delete_conversation(conversation)
+    assert storage.list_conversations(resumed.project.id) == []
+    assert resumed.conversation_list.count() == 0
+    assert resumed.conversation_id is None
+    assert resumed.messages == []
+    assert "ready for a new task" in resumed.task_status.text()
+    resumed.close()
 
 
 def test_full_access_worker_auto_approves_without_opening_dialog(tmp_path: Path) -> None:

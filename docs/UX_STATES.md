@@ -25,8 +25,9 @@
 | --- | --- |
 | Connection | Empty key, validating, connected, invalid key, offline, quota, no usable models |
 | Model list | Loading, empty, active models, retired models filtered, recommended order, long descriptions, capability mismatch |
-| Projects | Never added, one project, many projects, invalid/missing folder |
-| Conversation | Empty guidance, populated, reflow-safe Markdown, visible running stage and elapsed time, tool activity, cancelled, actionable API error, safety limit |
+| Projects | Never added, one project, many projects, invalid/missing folder, most recently opened project restored |
+| History | No saved tasks, one or many per project, latest task auto-resumed, new task without deleting history, rename with validation, permanent delete confirmation, interrupted prompt preserved |
+| Conversation | Empty project-specific guidance, populated, resumed from local SQLite, reflow-safe Markdown, visible running stage and elapsed time, tool activity, cancelled, actionable API error, safety limit |
 | Composer | Empty validation, ready, queue-while-running, preserved prompt in transcript |
 | Queue | Empty guidance, one or many pending tasks, clear pending tasks, sequential start |
 | Files | No project, populated, refresh after writes, unreadable/binary file |

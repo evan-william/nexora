@@ -133,6 +133,17 @@ class Project:
 
 
 @dataclass(slots=True)
+class Conversation:
+    id: int
+    project_id: int
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int = 0
+    last_message: str = ""
+
+
+@dataclass(slots=True)
 class Message:
     role: str
     content: str

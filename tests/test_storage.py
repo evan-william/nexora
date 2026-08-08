@@ -14,3 +14,15 @@ def test_storage_round_trip(tmp_path: Path) -> None:
     messages = storage.load_messages(conversation)
     assert len(messages) == 1
     assert messages[0].content == "List the files"
+    conversations = storage.list_conversations(project.id)
+    assert len(conversations) == 1
+    assert conversations[0].id == conversation
+    assert conversations[0].message_count == 1
+    assert conversations[0].last_message == "List the files"
+
+    storage.rename_conversation(conversation, project.id, "Review the project")
+    assert storage.list_conversations(project.id)[0].title == "Review the project"
+
+    storage.delete_conversation(conversation, project.id)
+    assert storage.list_conversations(project.id) == []
+    assert storage.load_messages(conversation) == []

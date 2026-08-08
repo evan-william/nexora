@@ -1,10 +1,20 @@
 from __future__ import annotations
 
-from math import ceil
+from math import ceil, cos, pi, sin
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent, QPixmap, QResizeEvent
+from PySide6.QtCore import QEasingCurve, QElapsedTimer, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import (
+    QColor,
+    QHideEvent,
+    QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPixmap,
+    QResizeEvent,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -29,6 +39,83 @@ class Composer(QTextEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class AnimatedNexoraMark(QWidget):
+    """A restrained Nexora glyph: one intro orbit, or a loop while work is active."""
+
+    def __init__(
+        self,
+        size: int = 44,
+        *,
+        active: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.setAccessibleName("Nexora")
+        self._active = active
+        self._progress = 0.0
+        self._played = False
+        self._animation = QVariantAnimation(self)
+        self._animation.setStartValue(0.0)
+        self._animation.setEndValue(1.0)
+        self._animation.setDuration(1500 if active else 850)
+        self._animation.setEasingCurve(
+            QEasingCurve.Type.Linear if active else QEasingCurve.Type.OutCubic
+        )
+        self._animation.setLoopCount(-1 if active else 1)
+        self._animation.valueChanged.connect(self._set_progress)
+
+    def _set_progress(self, value: object) -> None:
+        self._progress = float(value)
+        self.update()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._active or not self._played:
+            self._played = True
+            self._animation.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self._animation.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        side = float(min(self.width(), self.height()))
+        center = side / 2
+        scale = 1.0 if self._active else 0.84 + (0.16 * self._progress)
+        outer = side * 0.29 * scale
+        inner = side * 0.075 * scale
+
+        star = QPainterPath()
+        for index in range(8):
+            angle = (-pi / 2) + index * (pi / 4)
+            radius = outer if index % 2 == 0 else inner
+            point_x = center + cos(angle) * radius
+            point_y = center + sin(angle) * radius
+            if index == 0:
+                star.moveTo(point_x, point_y)
+            else:
+                star.lineTo(point_x, point_y)
+        star.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#72e6a6"))
+        painter.drawPath(star)
+
+        orbit_angle = (-pi / 2) + (2 * pi * self._progress)
+        orbit_radius = side * 0.36
+        dot_radius = max(1.5, side * 0.055)
+        painter.setBrush(QColor("#eef5f0"))
+        painter.drawEllipse(
+            center + cos(orbit_angle) * orbit_radius - dot_radius,
+            center + sin(orbit_angle) * orbit_radius - dot_radius,
+            dot_radius * 2,
+            dot_radius * 2,
+        )
 
 
 class AutoHeightTextBrowser(QTextBrowser):
@@ -126,24 +213,38 @@ class MessageBubble(QFrame):
             layout.addWidget(preview)
 
 
+class ConversationHistoryRow(QWidget):
+    def __init__(self, title: str, meta: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(9, 6, 9, 6)
+        layout.setSpacing(1)
+        title_label = QLabel(title)
+        title_label.setObjectName("TaskHistoryTitle")
+        meta_label = QLabel(meta)
+        meta_label.setObjectName("TaskHistoryMeta")
+        layout.addWidget(title_label)
+        layout.addWidget(meta_label)
+
+
 class EmptyConversation(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        project_name: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(10)
-        mark = QLabel("N")
-        mark.setObjectName("BrandMark")
-        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mark.setFixedSize(34, 34)
-        mark.setStyleSheet(
-            "background:#1d2c23; border:1px solid #315640; border-radius:17px; color:#72e6a6;"
-        )
+        layout.setSpacing(12)
+        mark = AnimatedNexoraMark(48)
         title = QLabel("What should we build?")
         title.setObjectName("DisplayTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         helper = QLabel(
-            "Ask about the project, request a change, run tests, or type /image followed by a prompt."
+            f"Start a new task in {project_name}. Your previous tasks stay available in History."
+            if project_name
+            else "Add a project folder, then ask Nexora to inspect, change, or test it."
         )
         helper.setObjectName("Muted")
         helper.setWordWrap(True)
@@ -168,9 +269,7 @@ class RunningTaskCard(QFrame):
 
         top = QHBoxLayout()
         top.setSpacing(8)
-        dot = QFrame()
-        dot.setObjectName("RunningDot")
-        dot.setFixedSize(8, 8)
+        dot = AnimatedNexoraMark(18, active=True)
         title = QLabel("Nexora is working")
         title.setObjectName("TaskTitle")
         self.elapsed_label = QLabel("0:00")

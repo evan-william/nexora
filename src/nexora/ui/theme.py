@@ -53,6 +53,8 @@ def app_stylesheet() -> str:
     QLabel#TaskTitle {{ font-weight: 600; }}
     QLabel#TaskStatus {{ color: {p["text_secondary"]}; }}
     QLabel#TaskElapsed {{ color: {p["text_muted"]}; font-family: "Cascadia Mono"; }}
+    QLabel#TaskHistoryTitle {{ color: {p["text"]}; font-size: 12px; font-weight: 600; }}
+    QLabel#TaskHistoryMeta {{ color: {p["text_muted"]}; font-size: 10px; }}
     QLabel#WarningText {{ color: {p["warning"]}; }}
     QLabel#PathWell {{
         background: {p["surface"]};
@@ -92,6 +94,12 @@ def app_stylesheet() -> str:
     QPushButton#PrimaryButton:pressed {{ background: {p["accent_pressed"]}; }}
     QPushButton#GhostButton {{ background: transparent; border-color: transparent; }}
     QPushButton#GhostButton:hover {{ background: {p["surface_hover"]}; }}
+    QPushButton#DangerButton {{
+        background: {p["danger"]};
+        color: #1a0908;
+        border-color: {p["danger"]};
+        font-weight: 600;
+    }}
     QFrame#RunningTaskCard {{
         background: #121814;
         border: 1px solid #315640;
@@ -142,6 +150,7 @@ def app_stylesheet() -> str:
     QListWidget::item {{ border-radius: 7px; padding: 7px 8px; margin: 1px 0; }}
     QListWidget::item:hover {{ background: {p["surface_hover"]}; }}
     QListWidget::item:selected {{ background: {p["surface_active"]}; color: {p["text"]}; }}
+    QListWidget#ConversationList::item {{ padding: 0; margin: 1px 0; }}
     QListWidget#QueueList::item {{
         background: {p["surface"]};
         border: 1px solid {p["border"]};
@@ -165,6 +174,14 @@ def app_stylesheet() -> str:
     QTabBar::tab {{ color: {p["text_muted"]}; padding: 8px 10px; border-bottom: 2px solid transparent; }}
     QTabBar::tab:selected {{ color: {p["text"]}; border-bottom-color: {p["accent"]}; }}
     QToolTip {{ background: {p["surface_active"]}; border: 1px solid {p["border_strong"]}; padding: 5px; }}
+    QMenu#HistoryContextMenu {{
+        background: {p["surface"]};
+        border: 1px solid {p["border_strong"]};
+        padding: 5px;
+    }}
+    QMenu#HistoryContextMenu::item {{ padding: 7px 28px 7px 10px; border-radius: 5px; }}
+    QMenu#HistoryContextMenu::item:selected {{ background: {p["surface_active"]}; }}
+    QMenu#HistoryContextMenu::separator {{ height: 1px; background: {p["border"]}; margin: 4px 6px; }}
     QMessageBox {{ background: {p["surface"]}; }}
     """
 

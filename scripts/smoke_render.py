@@ -85,6 +85,35 @@ app.processEvents()
 workspace.grab().save(str(artifacts / "workspace-compact.png"))
 workspace.close()
 
+saved_task = storage.create_conversation(storage.list_projects()[0].id, "Improve task workflow")
+storage.save_message(
+    saved_task,
+    Message(role="user", content="Inspect this project and improve its task workflow."),
+)
+storage.save_message(
+    saved_task,
+    Message(
+        role="assistant",
+        content=(
+            "I inspected the project, updated the workflow, and verified the local test suite. "
+            "Continue this task whenever you want to refine the result."
+        ),
+    ),
+)
+history_workspace = WorkspacePage(
+    service=object(),
+    models=[model],
+    selected_model=model,
+    storage=storage,
+    settings=SettingsStore(paths),
+)
+history_workspace.resize(1440, 900)
+history_workspace.show()
+for _ in range(3):
+    app.processEvents()
+history_workspace.grab().save(str(artifacts / "workspace-history.png"))
+history_workspace.close()
+
 error_workspace = WorkspacePage(
     service=object(),
     models=[model],
@@ -133,4 +162,5 @@ print(artifacts / "onboarding.png")
 print(artifacts / "workspace.png")
 print(artifacts / "workspace-running.png")
 print(artifacts / "workspace-compact.png")
+print(artifacts / "workspace-history.png")
 print(artifacts / "workspace-errors.png")

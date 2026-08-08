@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -16,9 +18,11 @@ from PySide6.QtWidgets import (
     QFileSystemModel,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QRadioButton,
@@ -32,13 +36,15 @@ from PySide6.QtWidgets import (
 )
 
 from nexora.config import SettingsStore
-from nexora.models import Capability, Message, ModelProfile, Project
+from nexora.models import Capability, Conversation, Message, ModelProfile, Project
 from nexora.services.gemini import GeminiService, NexoraError
 from nexora.services.storage import Storage
 from nexora.ui.onboarding import OnboardingPage
 from nexora.ui.widgets import (
     ActivityRow,
+    AnimatedNexoraMark,
     Composer,
+    ConversationHistoryRow,
     EmptyConversation,
     MessageBubble,
     RunningTaskCard,
@@ -260,6 +266,7 @@ class WorkspacePage(QWidget):
         self.storage = storage
         self.settings = settings
         self.projects: list[Project] = []
+        self.conversations: list[Conversation] = []
         self.project: Project | None = None
         self.conversation_id: int | None = None
         self.messages: list[Message] = []
@@ -287,45 +294,82 @@ class WorkspacePage(QWidget):
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(12, 16, 12, 12)
         side.setSpacing(8)
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(6, 1, 6, 10)
+        brand_row.setSpacing(8)
+        brand_row.addWidget(AnimatedNexoraMark(24))
         logo = QLabel("NEXORA")
         logo.setObjectName("BrandMark")
-        logo.setContentsMargins(8, 4, 0, 12)
+        brand_row.addWidget(logo)
+        brand_row.addStretch(1)
         self.new_task_button = QPushButton("New task")
         self.new_task_button.clicked.connect(self.new_task)
         project_label = QLabel("PROJECTS")
         project_label.setObjectName("SectionLabel")
         project_label.setContentsMargins(8, 14, 0, 0)
         self.project_list = QListWidget()
+        self.project_list.setMaximumHeight(150)
         self.project_list.currentRowChanged.connect(self._select_project)
         self.add_project_button = QPushButton("Add project folder")
         self.add_project_button.setObjectName("GhostButton")
         self.add_project_button.clicked.connect(self.add_project)
-        side.addWidget(logo)
+        side.addLayout(brand_row)
         side.addWidget(self.new_task_button)
         side.addWidget(project_label)
-        side.addWidget(self.project_list, 1)
+        side.addWidget(self.project_list)
         side.addWidget(self.add_project_button)
+
+        history_label = QLabel("HISTORY")
+        history_label.setObjectName("SectionLabel")
+        history_label.setContentsMargins(8, 14, 0, 0)
+        self.history_empty = QLabel("Select a project to see its task history.")
+        self.history_empty.setObjectName("Muted")
+        self.history_empty.setWordWrap(True)
+        self.history_empty.setContentsMargins(8, 6, 8, 0)
+        self.conversation_list = QListWidget()
+        self.conversation_list.setObjectName("ConversationList")
+        self.conversation_list.currentRowChanged.connect(self._select_conversation)
+        self.conversation_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.conversation_list.customContextMenuRequested.connect(
+            self._show_conversation_context_menu
+        )
+        self.rename_task_action = QAction("Rename task", self.conversation_list)
+        self.rename_task_action.setShortcut(QKeySequence("F2"))
+        self.rename_task_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        self.rename_task_action.triggered.connect(self._rename_selected_conversation)
+        self.delete_task_action = QAction("Delete task", self.conversation_list)
+        self.delete_task_action.setShortcut(QKeySequence.StandardKey.Delete)
+        self.delete_task_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        self.delete_task_action.triggered.connect(self._confirm_delete_selected_conversation)
+        self.conversation_list.addActions(
+            [self.rename_task_action, self.delete_task_action]
+        )
+        side.addWidget(history_label)
+        side.addWidget(self.history_empty)
+        side.addWidget(self.conversation_list, 1)
 
         profile = QFrame()
         profile.setStyleSheet("QFrame { border-top: 1px solid #29312b; }")
-        profile_row = QHBoxLayout(profile)
-        profile_row.setContentsMargins(6, 12, 4, 0)
-        profile_text = QVBoxLayout()
-        profile_text.setSpacing(1)
+        profile_layout = QVBoxLayout(profile)
+        profile_layout.setContentsMargins(6, 12, 4, 0)
+        profile_layout.setSpacing(4)
+        profile_row = QHBoxLayout()
+        profile_row.setSpacing(6)
         self.profile_model = QLabel(self.model.display_name)
         self.profile_model.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.profile_mode = QLabel(f"{self.model.mode_label} · Ask approval")
         self.profile_mode.setObjectName("Muted")
-        profile_text.addWidget(self.profile_model)
-        profile_text.addWidget(self.profile_mode)
+        self.profile_mode.setWordWrap(True)
         self.settings_button = QPushButton("Settings")
         self.settings_button.setObjectName("GhostButton")
         self.settings_button.setToolTip("Workspace, approval, and Gemini settings")
         self.settings_button.setAccessibleName("Workspace settings")
         self.settings_button.setFixedWidth(68)
         self.settings_button.clicked.connect(self.open_workspace_settings)
-        profile_row.addLayout(profile_text, 1)
+        profile_row.addWidget(self.profile_model, 1)
         profile_row.addWidget(self.settings_button)
+        profile_layout.addLayout(profile_row)
+        profile_layout.addWidget(self.profile_mode)
         side.addWidget(profile)
 
         center = QWidget()
@@ -503,6 +547,10 @@ class WorkspacePage(QWidget):
             self.project_path.setText("Add a project folder to begin")
             self.project_path.setToolTip("")
             self._set_file_root(None)
+            self.conversation_id = None
+            self.messages = []
+            self._reload_conversations()
+            self._clear_conversation()
             self._update_enabled_state()
             return
         self.project = self.projects[row]
@@ -511,8 +559,199 @@ class WorkspacePage(QWidget):
         self.project_path.setText(self.project.path)
         self.project_path.setToolTip(self.project.path)
         self._set_file_root(Path(self.project.path))
-        self.new_task()
+        self._reload_conversations(open_latest=True)
         self._update_enabled_state()
+
+    def _reload_conversations(
+        self,
+        select_id: int | None = None,
+        *,
+        open_latest: bool = False,
+    ) -> None:
+        self.conversations = (
+            self.storage.list_conversations(self.project.id) if self.project is not None else []
+        )
+        self.conversation_list.blockSignals(True)
+        self.conversation_list.clear()
+        for conversation in self.conversations:
+            try:
+                updated = datetime.fromisoformat(conversation.updated_at).astimezone()
+                updated_label = updated.strftime("%b %d · %H:%M")
+            except ValueError:
+                updated_label = "Saved locally"
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(0, 48))
+            preview = conversation.last_message or conversation.title
+            item.setToolTip(f"{preview}\n\nRight-click to rename or delete this task.")
+            item.setData(Qt.ItemDataRole.UserRole, conversation.id)
+            self.conversation_list.addItem(item)
+            self.conversation_list.setItemWidget(
+                item,
+                ConversationHistoryRow(
+                    conversation.title,
+                    f"{conversation.message_count} messages · {updated_label}",
+                ),
+            )
+
+        row = -1
+        if self.conversations:
+            if select_id is not None:
+                row = next(
+                    (
+                        index
+                        for index, conversation in enumerate(self.conversations)
+                        if conversation.id == select_id
+                    ),
+                    -1,
+                )
+            elif open_latest:
+                row = 0
+        self.conversation_list.setCurrentRow(row)
+        self.conversation_list.blockSignals(False)
+        self.history_empty.setText(
+            "No tasks in this project yet. Start one with New task."
+            if self.project is not None
+            else "Select a project to see its task history."
+        )
+        self.history_empty.setVisible(not self.conversations)
+        self.conversation_list.setVisible(bool(self.conversations))
+        self._update_enabled_state()
+
+        if open_latest:
+            if row >= 0:
+                self._select_conversation(row)
+            else:
+                self.new_task()
+
+    @Slot(int)
+    def _select_conversation(self, row: int) -> None:
+        if self._worker_thread is not None or row < 0 or row >= len(self.conversations):
+            return
+        conversation = self.conversations[row]
+        self.conversation_id = conversation.id
+        loaded = self.storage.load_messages(conversation.id)
+        self.messages = []
+        while self.conversation_layout.count():
+            item = self.conversation_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.conversation_layout.addStretch(1)
+        for message in loaded:
+            self._append_message(message, persist=False)
+        if not loaded:
+            self._clear_conversation()
+        self.task_status.setText(f"Ready · resumed {len(loaded)} messages")
+        self.activity_layout.insertWidget(
+            max(0, self.activity_layout.count() - 1),
+            ActivityRow("Task resumed", f"{len(loaded)} messages loaded from this project"),
+        )
+        self._defer_scroll_to_bottom()
+
+    def _current_conversation(self) -> Conversation | None:
+        row = self.conversation_list.currentRow()
+        if row < 0 or row >= len(self.conversations):
+            return None
+        return self.conversations[row]
+
+    @Slot(object)
+    def _show_conversation_context_menu(self, position: object) -> None:
+        if self._worker_thread is not None:
+            return
+        item = self.conversation_list.itemAt(position)
+        if item is None:
+            return
+        self.conversation_list.setCurrentItem(item)
+        menu = QMenu(self)
+        menu.setObjectName("HistoryContextMenu")
+        menu.addAction(self.rename_task_action)
+        menu.addSeparator()
+        menu.addAction(self.delete_task_action)
+        menu.exec(self.conversation_list.viewport().mapToGlobal(position))
+
+    @Slot()
+    def _rename_selected_conversation(self) -> None:
+        conversation = self._current_conversation()
+        if conversation is None or self.project is None or self._worker_thread is not None:
+            return
+        candidate = conversation.title
+        while True:
+            title, accepted = QInputDialog.getText(
+                self,
+                "Rename task",
+                "Task name",
+                text=candidate,
+            )
+            if not accepted:
+                return
+            candidate = title
+            try:
+                self.storage.rename_conversation(
+                    conversation.id,
+                    self.project.id,
+                    title,
+                )
+            except ValueError as error:
+                QMessageBox.warning(self, "Could not rename task", str(error))
+                continue
+            except Exception as error:
+                QMessageBox.warning(self, "Could not rename task", str(error))
+                return
+            self._reload_conversations(select_id=conversation.id)
+            self.task_status.setText("Task renamed · history saved locally")
+            return
+
+    @Slot()
+    def _confirm_delete_selected_conversation(self) -> None:
+        conversation = self._current_conversation()
+        if conversation is None or self.project is None or self._worker_thread is not None:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Delete task")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(f'Delete "{conversation.title}"?')
+        box.setInformativeText(
+            f"This permanently deletes {conversation.message_count} messages from Nexora history. "
+            "Files and project changes stay on disk."
+        )
+        delete_button = box.addButton("Delete task", QMessageBox.ButtonRole.DestructiveRole)
+        delete_button.setObjectName("DangerButton")
+        cancel_button = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+        if box.clickedButton() is not delete_button:
+            return
+        self._delete_conversation(conversation)
+
+    def _delete_conversation(self, conversation: Conversation) -> None:
+        if self.project is None:
+            return
+        was_active = conversation.id == self.conversation_id
+        active_id = None if was_active else self.conversation_id
+        try:
+            self.storage.delete_conversation(conversation.id, self.project.id)
+        except Exception as error:
+            QMessageBox.warning(self, "Could not delete task", str(error))
+            return
+        if was_active:
+            self.conversation_id = None
+            self.messages = []
+            self._reload_conversations(open_latest=True)
+            outcome = (
+                "Task deleted · opened the previous task"
+                if self.conversations
+                else "Task deleted · ready for a new task"
+            )
+        else:
+            self._reload_conversations(select_id=active_id)
+            outcome = "Task deleted"
+        self.task_status.setText(outcome)
+        self.activity_layout.insertWidget(
+            max(0, self.activity_layout.count() - 1),
+            ActivityRow("Task deleted", conversation.title),
+        )
 
     def _set_file_root(self, root: Path | None) -> None:
         if root is None:
@@ -532,10 +771,13 @@ class WorkspacePage(QWidget):
     def new_task(self) -> None:
         if self._worker_thread is not None:
             return
+        self.conversation_list.blockSignals(True)
+        self.conversation_list.setCurrentRow(-1)
+        self.conversation_list.blockSignals(False)
         self.conversation_id = None
         self.messages = []
         self._clear_conversation()
-        self.task_status.setText("Ready")
+        self.task_status.setText("Ready · new task")
         self.composer.setFocus()
 
     def _clear_conversation(self) -> None:
@@ -545,7 +787,9 @@ class WorkspacePage(QWidget):
             if widget:
                 widget.setParent(None)
                 widget.deleteLater()
-        self.conversation_layout.addWidget(EmptyConversation(), 1)
+        self.conversation_layout.addWidget(
+            EmptyConversation(self.project.name if self.project is not None else ""), 1
+        )
 
     def _remove_empty_state(self) -> None:
         if self.messages:
@@ -567,6 +811,7 @@ class WorkspacePage(QWidget):
         self.conversation_layout.insertWidget(max(0, self.conversation_layout.count() - 1), bubble)
         if persist and self.conversation_id is not None:
             self.storage.save_message(self.conversation_id, message)
+            self._reload_conversations(select_id=self.conversation_id)
         QApplication.processEvents()
         self._scroll_to_bottom()
         self._defer_scroll_to_bottom()
@@ -802,6 +1047,10 @@ class WorkspacePage(QWidget):
         self.new_task_button.setEnabled(has_project and not busy)
         self.add_project_button.setEnabled(not busy)
         self.project_list.setEnabled(not busy)
+        self.conversation_list.setEnabled(not busy)
+        has_history_selection = has_project and self.conversation_list.currentRow() >= 0
+        self.rename_task_action.setEnabled(has_history_selection and not busy)
+        self.delete_task_action.setEnabled(has_history_selection and not busy)
         self.model_combo.setEnabled(not busy)
         self.settings_button.setEnabled(not busy)
         self.settings_button.setToolTip(
