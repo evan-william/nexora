@@ -32,7 +32,7 @@ def app_stylesheet() -> str:
         font-size: 13px;
         color: {p["text"]};
     }}
-    QMainWindow, QWidget#AppRoot {{ background: {p["canvas"]}; }}
+    QMainWindow, QDialog, QWidget#AppRoot {{ background: {p["canvas"]}; }}
     QWidget#Sidebar {{
         background: {p["sidebar"]};
         border-right: 1px solid {p["border"]};
@@ -45,8 +45,22 @@ def app_stylesheet() -> str:
     QLabel#BrandMark {{ color: {p["accent"]}; font-size: 18px; font-weight: 600; }}
     QLabel#DisplayTitle {{ font-size: 31px; font-weight: 600; }}
     QLabel#PageTitle {{ font-size: 17px; font-weight: 600; }}
+    QLabel#DialogTitle {{ font-size: 20px; font-weight: 600; }}
     QLabel#SectionLabel {{ color: {p["text_muted"]}; font-size: 11px; font-weight: 600; }}
     QLabel#Muted, QLabel#HelperText {{ color: {p["text_secondary"]}; }}
+    QLabel#ProjectPath {{ color: {p["text_muted"]}; font-size: 11px; }}
+    QLabel#ComposerStatus {{ color: {p["accent"]}; font-size: 12px; font-weight: 600; }}
+    QLabel#TaskTitle {{ font-weight: 600; }}
+    QLabel#TaskStatus {{ color: {p["text_secondary"]}; }}
+    QLabel#TaskElapsed {{ color: {p["text_muted"]}; font-family: "Cascadia Mono"; }}
+    QLabel#WarningText {{ color: {p["warning"]}; }}
+    QLabel#PathWell {{
+        background: {p["surface"]};
+        border: 1px solid {p["border"]};
+        border-radius: 8px;
+        color: {p["text_secondary"]};
+        padding: 9px 10px;
+    }}
     QLabel#ErrorText {{ color: {p["danger"]}; }}
     QLabel#SuccessText {{ color: {p["accent"]}; }}
     QLabel#CapabilityPill {{
@@ -78,6 +92,18 @@ def app_stylesheet() -> str:
     QPushButton#PrimaryButton:pressed {{ background: {p["accent_pressed"]}; }}
     QPushButton#GhostButton {{ background: transparent; border-color: transparent; }}
     QPushButton#GhostButton:hover {{ background: {p["surface_hover"]}; }}
+    QFrame#RunningTaskCard {{
+        background: #121814;
+        border: 1px solid #315640;
+        border-radius: 11px;
+    }}
+    QFrame#RunningDot {{ background: {p["accent"]}; border-radius: 4px; }}
+    QProgressBar#TaskProgress {{
+        background: #223027;
+        border: none;
+        border-radius: 1px;
+    }}
+    QProgressBar#TaskProgress::chunk {{ background: {p["accent"]}; border-radius: 1px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{
         background: {p["surface"]};
         border: 1px solid {p["border"]};
@@ -89,6 +115,25 @@ def app_stylesheet() -> str:
         border-color: {p["accent"]};
     }}
     QLineEdit:disabled, QTextEdit:disabled, QComboBox:disabled {{ color: {p["text_muted"]}; }}
+    QTextBrowser#MessageBody {{
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        padding: 0;
+        selection-background-color: #315640;
+    }}
+    QRadioButton {{ spacing: 9px; font-weight: 600; }}
+    QRadioButton::indicator {{
+        width: 16px;
+        height: 16px;
+        border: 1px solid {p["border_strong"]};
+        border-radius: 8px;
+        background: {p["surface"]};
+    }}
+    QRadioButton::indicator:checked {{
+        background: {p["accent"]};
+        border: 4px solid #193523;
+    }}
     QListWidget, QTreeView {{
         background: transparent;
         border: none;
@@ -97,6 +142,12 @@ def app_stylesheet() -> str:
     QListWidget::item {{ border-radius: 7px; padding: 7px 8px; margin: 1px 0; }}
     QListWidget::item:hover {{ background: {p["surface_hover"]}; }}
     QListWidget::item:selected {{ background: {p["surface_active"]}; color: {p["text"]}; }}
+    QListWidget#QueueList::item {{
+        background: {p["surface"]};
+        border: 1px solid {p["border"]};
+        padding: 9px;
+        margin: 2px 0;
+    }}
     QListWidget#ModelList::item {{
         background: {p["surface"]};
         border: 1px solid {p["border"]};

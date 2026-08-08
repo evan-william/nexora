@@ -3,11 +3,12 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from nexora.config import AppPaths, SettingsStore
-from nexora.models import Capability, ModelProfile
+from nexora.models import Capability, Message, ModelProfile
 from nexora.services.storage import Storage
 from nexora.ui.main_window import WorkspacePage
 from nexora.ui.onboarding import OnboardingPage
 from nexora.ui.theme import app_stylesheet, dark_palette, install_fonts
+from nexora.ui.widgets import RunningTaskCard
 
 root = Path(__file__).resolve().parents[1]
 artifacts = root / ".artifacts"
@@ -28,6 +29,12 @@ onboarding.close()
 project_folder = artifacts / "sample-project"
 project_folder.mkdir(exist_ok=True)
 (project_folder / "README.md").write_text("# Sample project\n", encoding="utf-8")
+for state_file in (
+    artifacts / "smoke.db",
+    artifacts / "smoke.db-shm",
+    artifacts / "smoke.db-wal",
+):
+    state_file.unlink(missing_ok=True)
 paths = AppPaths(
     data_dir=artifacts,
     settings_file=artifacts / "settings.json",
@@ -54,6 +61,76 @@ workspace.resize(1440, 900)
 workspace.show()
 app.processEvents()
 workspace.grab().save(str(artifacts / "workspace.png"))
+
+workspace._append_message(
+    Message(role="user", content="Inspect the selected project and improve the task workflow."),
+    persist=False,
+)
+workspace._running_card = RunningTaskCard(model.display_name, workspace.project.name)
+workspace._running_card.set_status("Reviewing project files")
+workspace.conversation_layout.insertWidget(
+    max(0, workspace.conversation_layout.count() - 1), workspace._running_card
+)
+workspace._pending_prompts.extend(
+    ["Run the test suite after the current task", "Summarize every changed file"]
+)
+workspace._refresh_queue()
+workspace.task_status.setText("Reviewing project files")
+workspace.send_button.setText("Queue")
+workspace.cancel_button.show()
+app.processEvents()
+workspace.grab().save(str(artifacts / "workspace-running.png"))
+workspace.resize(1060, 680)
+app.processEvents()
+workspace.grab().save(str(artifacts / "workspace-compact.png"))
 workspace.close()
+
+error_workspace = WorkspacePage(
+    service=object(),
+    models=[model],
+    selected_model=model,
+    storage=storage,
+    settings=SettingsStore(paths),
+)
+error_workspace._append_message(
+    Message(role="user", content="Read and understand everything first."), persist=False
+)
+error_workspace._append_message(
+    Message(
+        role="assistant",
+        content=(
+            "**Task stopped safely.**\n\n"
+            "**Gemini quota exhausted (HTTP 429).**\n\n"
+            "This Google Cloud project reached a request, token, or daily limit. Check the "
+            "active limits, wait for reset, or enable billing.\n\n"
+            "Your prompt is preserved above so you can retry."
+        ),
+    ),
+    persist=False,
+)
+error_workspace._append_message(
+    Message(role="user", content="Retry with a current coding model."), persist=False
+)
+error_workspace._append_message(
+    Message(
+        role="assistant",
+        content=(
+            "**Task stopped safely.**\n\n"
+            "**Gemini model `gemini-2.0-flash` is unavailable (HTTP 404).**\n\n"
+            "Reconnect Nexora to refresh the model list and choose a current recommended model.\n\n"
+            "Your prompt is preserved above so you can retry."
+        ),
+    ),
+    persist=False,
+)
+error_workspace.resize(1200, 760)
+error_workspace.show()
+for _ in range(4):
+    app.processEvents()
+error_workspace.grab().save(str(artifacts / "workspace-errors.png"))
+error_workspace.close()
 print(artifacts / "onboarding.png")
 print(artifacts / "workspace.png")
+print(artifacts / "workspace-running.png")
+print(artifacts / "workspace-compact.png")
+print(artifacts / "workspace-errors.png")

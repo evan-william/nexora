@@ -93,8 +93,8 @@ class OnboardingPage(QWidget):
         title = QLabel("Connect Gemini")
         title.setObjectName("DisplayTitle")
         description = QLabel(
-            "Paste an API key from Google AI Studio. Nexora verifies it, then shows only models "
-            "available to your account."
+            "Paste an API key from Google AI Studio. Nexora verifies it, removes retired models, "
+            "then recommends current models available to your account."
         )
         description.setObjectName("Muted")
         description.setWordWrap(True)
@@ -181,7 +181,7 @@ class OnboardingPage(QWidget):
         self.model_list.clear()
         for profile in models:
             item = QListWidgetItem(
-                f"{profile.display_name}\n{profile.capability_summary}  ·  {profile.mode_label}"
+                f"{profile.choice_label}\n{profile.capability_summary}  ·  {profile.mode_label}"
             )
             item.setData(Qt.ItemDataRole.UserRole, profile)
             item.setToolTip(profile.description)

@@ -1,22 +1,27 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFileSystemModel,
     QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSplitter,
     QStackedWidget,
@@ -31,7 +36,13 @@ from nexora.models import Capability, Message, ModelProfile, Project
 from nexora.services.gemini import GeminiService, NexoraError
 from nexora.services.storage import Storage
 from nexora.ui.onboarding import OnboardingPage
-from nexora.ui.widgets import ActivityRow, Composer, EmptyConversation, MessageBubble
+from nexora.ui.widgets import (
+    ActivityRow,
+    Composer,
+    EmptyConversation,
+    MessageBubble,
+    RunningTaskCard,
+)
 
 
 @dataclass(slots=True)
@@ -60,6 +71,7 @@ class AgentWorker(QObject):
         image_models: list[ModelProfile],
         project_root: Path,
         cancel_event: Event,
+        approval_mode: str = "ask",
     ) -> None:
         super().__init__()
         self.service = service
@@ -69,8 +81,12 @@ class AgentWorker(QObject):
         self.image_models = image_models
         self.project_root = project_root
         self.cancel_event = cancel_event
+        self.approval_mode = approval_mode
 
     def _approve(self, title: str, detail: str) -> bool:
+        if self.approval_mode == "full_access":
+            self.status.emit("Command auto-approved for this session")
+            return True
         request = ApprovalRequest(title=title, detail=detail, ready=Event())
         self.approval_requested.emit(request)
         while not request.ready.wait(0.1):
@@ -132,6 +148,98 @@ class AgentWorker(QObject):
             self.finished.emit()
 
 
+class WorkspaceSettingsDialog(QDialog):
+    def __init__(
+        self,
+        *,
+        project_path: str,
+        approval_mode: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.change_connection = False
+        self.setWindowTitle("Nexora settings")
+        self.setModal(True)
+        self.setMinimumWidth(520)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(14)
+
+        title = QLabel("Workspace settings")
+        title.setObjectName("DialogTitle")
+        helper = QLabel(
+            "Choose how command approvals work. This setting applies to new tasks in this app session."
+        )
+        helper.setObjectName("Muted")
+        helper.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(helper)
+
+        folder_label = QLabel("ACTIVE PROJECT FOLDER")
+        folder_label.setObjectName("SectionLabel")
+        folder_path = QLabel(project_path or "No project selected")
+        folder_path.setObjectName("PathWell")
+        folder_path.setWordWrap(True)
+        folder_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(folder_label)
+        layout.addWidget(folder_path)
+
+        approval_label = QLabel("COMMAND APPROVALS")
+        approval_label.setObjectName("SectionLabel")
+        layout.addWidget(approval_label)
+
+        self.ask_radio = QRadioButton("Ask before every shell command")
+        ask_help = QLabel("Recommended. You review the exact command before it runs.")
+        ask_help.setObjectName("Muted")
+        ask_help.setContentsMargins(24, 0, 0, 6)
+        self.full_access_radio = QRadioButton("Full access for this session")
+        full_help = QLabel(
+            "Commands run without another prompt. File tools stay inside the selected project, "
+            "but shell commands can affect files outside it."
+        )
+        full_help.setObjectName("WarningText")
+        full_help.setWordWrap(True)
+        full_help.setContentsMargins(24, 0, 0, 0)
+        layout.addWidget(self.ask_radio)
+        layout.addWidget(ask_help)
+        layout.addWidget(self.full_access_radio)
+        layout.addWidget(full_help)
+        if approval_mode == "full_access":
+            self.full_access_radio.setChecked(True)
+        else:
+            self.ask_radio.setChecked(True)
+
+        connection_row = QHBoxLayout()
+        connection_copy = QLabel("Gemini connection")
+        connection_copy.setObjectName("Muted")
+        change_key_button = QPushButton("Change API key")
+        change_key_button.clicked.connect(self._request_connection_change)
+        connection_row.addWidget(connection_copy)
+        connection_row.addStretch(1)
+        connection_row.addWidget(change_key_button)
+        layout.addLayout(connection_row)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_button is not None:
+            save_button.setObjectName("PrimaryButton")
+        layout.addWidget(buttons)
+
+    @property
+    def approval_mode(self) -> str:
+        return "full_access" if self.full_access_radio.isChecked() else "ask"
+
+    @Slot()
+    def _request_connection_change(self) -> None:
+        self.change_connection = True
+        self.accept()
+
+
 class WorkspacePage(QWidget):
     change_connection_requested = Signal()
 
@@ -156,8 +264,12 @@ class WorkspacePage(QWidget):
         self.conversation_id: int | None = None
         self.messages: list[Message] = []
         self._worker_thread: QThread | None = None
+        self._worker: AgentWorker | None = None
         self._cancel_event: Event | None = None
         self._file_model: QFileSystemModel | None = None
+        self._running_card: RunningTaskCard | None = None
+        self._pending_prompts: deque[str] = deque()
+        self.approval_mode = "ask"
         self._build()
         self._reload_projects()
 
@@ -202,18 +314,18 @@ class WorkspacePage(QWidget):
         profile_text.setSpacing(1)
         self.profile_model = QLabel(self.model.display_name)
         self.profile_model.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.profile_mode = QLabel(self.model.mode_label)
+        self.profile_mode = QLabel(f"{self.model.mode_label} · Ask approval")
         self.profile_mode.setObjectName("Muted")
         profile_text.addWidget(self.profile_model)
         profile_text.addWidget(self.profile_mode)
-        settings_button = QPushButton("Edit")
-        settings_button.setObjectName("GhostButton")
-        settings_button.setToolTip("Connection settings")
-        settings_button.setAccessibleName("Connection settings")
-        settings_button.setFixedWidth(42)
-        settings_button.clicked.connect(self.change_connection_requested)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setObjectName("GhostButton")
+        self.settings_button.setToolTip("Workspace, approval, and Gemini settings")
+        self.settings_button.setAccessibleName("Workspace settings")
+        self.settings_button.setFixedWidth(68)
+        self.settings_button.clicked.connect(self.open_workspace_settings)
         profile_row.addLayout(profile_text, 1)
-        profile_row.addWidget(settings_button)
+        profile_row.addWidget(self.settings_button)
         side.addWidget(profile)
 
         center = QWidget()
@@ -221,15 +333,24 @@ class WorkspacePage(QWidget):
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(0)
         header = QWidget()
-        header.setFixedHeight(58)
+        header.setFixedHeight(72)
         header.setStyleSheet("border-bottom:1px solid #29312b")
         header_row = QHBoxLayout(header)
-        header_row.setContentsMargins(20, 0, 18, 0)
+        header_row.setContentsMargins(20, 9, 18, 9)
+        project_identity = QVBoxLayout()
+        project_identity.setSpacing(2)
         self.project_title = QLabel("No project selected")
         self.project_title.setObjectName("PageTitle")
+        self.project_path = QLabel("Add a project folder to begin")
+        self.project_path.setObjectName("ProjectPath")
+        self.project_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.project_path.setMinimumWidth(0)
+        self.project_path.setMaximumWidth(520)
+        project_identity.addWidget(self.project_title)
+        project_identity.addWidget(self.project_path)
         self.model_combo = QComboBox()
         for profile_item in self.models:
-            self.model_combo.addItem(profile_item.display_name, profile_item)
+            self.model_combo.addItem(profile_item.choice_label, profile_item)
         selected_index = next(
             (index for index, item in enumerate(self.models) if item.name == self.model.name), 0
         )
@@ -239,7 +360,7 @@ class WorkspacePage(QWidget):
         self.capability_pill.setObjectName("CapabilityPill")
         self.capability_pill.setFixedHeight(30)
         self.model_combo.setFixedHeight(34)
-        header_row.addWidget(self.project_title)
+        header_row.addLayout(project_identity, 1)
         header_row.addStretch(1)
         header_row.addWidget(self.model_combo)
         header_row.addWidget(self.capability_pill)
@@ -257,8 +378,17 @@ class WorkspacePage(QWidget):
 
         composer_frame = QWidget()
         composer_layout = QVBoxLayout(composer_frame)
-        composer_layout.setContentsMargins(28, 8, 28, 22)
+        composer_layout.setContentsMargins(28, 8, 28, 14)
         composer_layout.setSpacing(7)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
+        self.task_status = QLabel("Ready")
+        self.task_status.setObjectName("ComposerStatus")
+        self.queue_status = QLabel("")
+        self.queue_status.setObjectName("Muted")
+        status_row.addWidget(self.task_status)
+        status_row.addStretch(1)
+        status_row.addWidget(self.queue_status)
         self.composer = Composer()
         self.composer.setPlaceholderText("Ask Nexora to inspect, change, test, or /image…")
         self.composer.setAccessibleName("Task prompt")
@@ -267,7 +397,7 @@ class WorkspacePage(QWidget):
         self.composer.submit_requested.connect(self.send_prompt)
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
-        image_hint = QLabel("Enter to send · Shift+Enter for newline · /image for visuals")
+        image_hint = QLabel("Enter to send  ·  Shift+Enter for newline  ·  /image for visuals")
         image_hint.setObjectName("Muted")
         self.cancel_button = QPushButton("Stop")
         self.cancel_button.hide()
@@ -279,11 +409,9 @@ class WorkspacePage(QWidget):
         action_row.addStretch(1)
         action_row.addWidget(self.cancel_button)
         action_row.addWidget(self.send_button)
-        self.task_status = QLabel("")
-        self.task_status.setObjectName("Muted")
+        composer_layout.addLayout(status_row)
         composer_layout.addWidget(self.composer)
         composer_layout.addLayout(action_row)
-        composer_layout.addWidget(self.task_status)
         center_layout.addWidget(composer_frame)
 
         inspector = QWidget()
@@ -293,7 +421,7 @@ class WorkspacePage(QWidget):
         inspector_layout = QVBoxLayout(inspector)
         inspector_layout.setContentsMargins(14, 12, 14, 12)
         inspector_layout.setSpacing(8)
-        tabs = QTabWidget()
+        self.inspector_tabs = QTabWidget()
         activity_page = QWidget()
         self.activity_layout = QVBoxLayout(activity_page)
         self.activity_layout.setContentsMargins(2, 8, 2, 2)
@@ -303,9 +431,28 @@ class WorkspacePage(QWidget):
         self.file_tree = QTreeView()
         self.file_tree.setHeaderHidden(True)
         self.file_tree.setAnimated(True)
-        tabs.addTab(activity_page, "Activity")
-        tabs.addTab(self.file_tree, "Files")
-        inspector_layout.addWidget(tabs)
+        queue_page = QWidget()
+        queue_layout = QVBoxLayout(queue_page)
+        queue_layout.setContentsMargins(2, 8, 2, 2)
+        queue_layout.setSpacing(8)
+        self.queue_empty = QLabel(
+            "No queued tasks. Send another prompt while Nexora is working to add it here."
+        )
+        self.queue_empty.setObjectName("Muted")
+        self.queue_empty.setWordWrap(True)
+        self.queue_list = QListWidget()
+        self.queue_list.setObjectName("QueueList")
+        self.clear_queue_button = QPushButton("Clear queued tasks")
+        self.clear_queue_button.setObjectName("GhostButton")
+        self.clear_queue_button.clicked.connect(self.clear_queue)
+        queue_layout.addWidget(self.queue_empty)
+        queue_layout.addWidget(self.queue_list, 1)
+        queue_layout.addWidget(self.clear_queue_button)
+
+        self.inspector_tabs.addTab(activity_page, "Activity")
+        self.inspector_tabs.addTab(self.file_tree, "Files")
+        self.queue_tab_index = self.inspector_tabs.addTab(queue_page, "Queue")
+        inspector_layout.addWidget(self.inspector_tabs)
 
         splitter.addWidget(sidebar)
         splitter.addWidget(center)
@@ -313,6 +460,7 @@ class WorkspacePage(QWidget):
         splitter.setSizes([238, 780, 300])
         splitter.setStretchFactor(1, 1)
         root.addWidget(splitter)
+        self._refresh_queue()
         self._update_enabled_state()
 
     def _reload_projects(self, select_id: int | None = None) -> None:
@@ -320,7 +468,10 @@ class WorkspacePage(QWidget):
         self.project_list.blockSignals(True)
         self.project_list.clear()
         for project in self.projects:
-            self.project_list.addItem(project.name)
+            item = QListWidgetItem(project.name)
+            item.setToolTip(project.path)
+            item.setData(Qt.ItemDataRole.UserRole, project.path)
+            self.project_list.addItem(item)
         if self.projects:
             row = next(
                 (index for index, project in enumerate(self.projects) if project.id == select_id), 0
@@ -349,12 +500,16 @@ class WorkspacePage(QWidget):
         if row < 0 or row >= len(self.projects):
             self.project = None
             self.project_title.setText("No project selected")
+            self.project_path.setText("Add a project folder to begin")
+            self.project_path.setToolTip("")
             self._set_file_root(None)
             self._update_enabled_state()
             return
         self.project = self.projects[row]
         self.storage.touch_project(self.project.id)
         self.project_title.setText(self.project.name)
+        self.project_path.setText(self.project.path)
+        self.project_path.setToolTip(self.project.path)
         self._set_file_root(Path(self.project.path))
         self.new_task()
         self._update_enabled_state()
@@ -380,7 +535,7 @@ class WorkspacePage(QWidget):
         self.conversation_id = None
         self.messages = []
         self._clear_conversation()
-        self.task_status.setText("")
+        self.task_status.setText("Ready")
         self.composer.setFocus()
 
     def _clear_conversation(self) -> None:
@@ -408,27 +563,53 @@ class WorkspacePage(QWidget):
             self._remove_empty_state()
         self.messages.append(message)
         bubble = MessageBubble(message.role, message.content, message.attachment_path)
+        bubble.content_height_changed.connect(self._defer_scroll_to_bottom)
         self.conversation_layout.insertWidget(max(0, self.conversation_layout.count() - 1), bubble)
         if persist and self.conversation_id is not None:
             self.storage.save_message(self.conversation_id, message)
         QApplication.processEvents()
+        self._scroll_to_bottom()
+        self._defer_scroll_to_bottom()
+
+    @Slot()
+    def _defer_scroll_to_bottom(self) -> None:
+        QTimer.singleShot(0, self._scroll_to_bottom)
+
+    @Slot()
+    def _scroll_to_bottom(self) -> None:
         bar = self.scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
 
     @Slot()
     def send_prompt(self) -> None:
-        if self.project is None or self._worker_thread is not None:
+        if self.project is None:
             return
         prompt = self.composer.toPlainText().strip()
         if not prompt:
             self.task_status.setText("Write a task first. The composer is still ready.")
             self.composer.setFocus()
             return
+        self.composer.clear()
+        if self._worker_thread is not None:
+            self._pending_prompts.append(prompt)
+            self._refresh_queue()
+            self.task_status.setText(
+                f"Nexora is working · {len(self._pending_prompts)} task(s) queued"
+            )
+            self.activity_layout.insertWidget(
+                max(0, self.activity_layout.count() - 1),
+                ActivityRow("Task queued", prompt.replace("\n", " ")[:120]),
+            )
+            self.composer.setFocus()
+            return
+        self._begin_prompt(prompt)
+
+    def _begin_prompt(self, prompt: str) -> None:
+        assert self.project is not None
         if self.conversation_id is None:
             title = prompt.replace("\n", " ")[:64]
             self.conversation_id = self.storage.create_conversation(self.project.id, title)
         history = list(self.messages)
-        self.composer.clear()
         self._append_message(Message(role="user", content=prompt))
         self._start_worker(prompt, history)
 
@@ -444,10 +625,11 @@ class WorkspacePage(QWidget):
             image_models=[m for m in self.models if Capability.IMAGE in m.capabilities],
             project_root=Path(self.project.path),
             cancel_event=cancel_event,
+            approval_mode=self.approval_mode,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.status.connect(self.task_status.setText)
+        worker.status.connect(self._set_task_status)
         worker.tool_event.connect(self._tool_event)
         worker.approval_requested.connect(self._request_approval)
         worker.completed.connect(self._task_completed)
@@ -457,9 +639,22 @@ class WorkspacePage(QWidget):
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._worker_finished)
         self._worker_thread = thread
+        self._worker = worker
         self._cancel_event = cancel_event
+        self._running_card = RunningTaskCard(self.model.display_name, self.project.name)
+        self.conversation_layout.insertWidget(
+            max(0, self.conversation_layout.count() - 1), self._running_card
+        )
+        self._set_task_status("Sending your task to Gemini")
         self._update_enabled_state()
         thread.start()
+
+    @Slot(str)
+    def _set_task_status(self, status: str) -> None:
+        safe_status = status.replace("_", " ")
+        self.task_status.setText(safe_status)
+        if self._running_card is not None:
+            self._running_card.set_status(safe_status)
 
     @Slot(object)
     def _request_approval(self, request: ApprovalRequest) -> None:
@@ -467,10 +662,15 @@ class WorkspacePage(QWidget):
         box.setWindowTitle(request.title)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText("Allow Nexora to run this command in the selected project?")
+        box.setInformativeText(
+            "Review the exact command below. Allowing it runs once; denying it keeps the task safe."
+        )
         box.setDetailedText(request.detail)
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        box.setDefaultButton(QMessageBox.StandardButton.No)
-        request.accepted = box.exec() == QMessageBox.StandardButton.Yes
+        allow_button = box.addButton("Allow once", QMessageBox.ButtonRole.AcceptRole)
+        deny_button = box.addButton("Deny", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(deny_button)
+        box.exec()
+        request.accepted = box.clickedButton() is allow_button
         request.ready.set()
 
     @Slot(str, object, object)
@@ -485,11 +685,13 @@ class WorkspacePage(QWidget):
 
     @Slot(str, object)
     def _task_completed(self, text: str, attachment: str | None) -> None:
+        self._remove_running_card()
         self._append_message(Message(role="assistant", content=text, attachment_path=attachment))
         self.task_status.setText("Done")
 
     @Slot(str)
     def _task_failed(self, message: str) -> None:
+        self._remove_running_card()
         self._append_message(
             Message(
                 role="assistant",
@@ -501,15 +703,78 @@ class WorkspacePage(QWidget):
     @Slot()
     def _worker_finished(self) -> None:
         self._worker_thread = None
+        self._worker = None
         self._cancel_event = None
+        if self._pending_prompts and self.project is not None:
+            prompt = self._pending_prompts.popleft()
+            self._refresh_queue()
+            self._begin_prompt(prompt)
+            return
         self._update_enabled_state()
+        if self.task_status.text() == "Done":
+            QTimer.singleShot(1800, self._set_ready_if_idle)
         self.composer.setFocus()
+
+    def _remove_running_card(self) -> None:
+        if self._running_card is None:
+            return
+        self._running_card.finish()
+        self._running_card.setParent(None)
+        self._running_card.deleteLater()
+        self._running_card = None
+
+    @Slot()
+    def _set_ready_if_idle(self) -> None:
+        if self._worker_thread is None:
+            self.task_status.setText("Ready")
+
+    @Slot()
+    def clear_queue(self) -> None:
+        self._pending_prompts.clear()
+        self._refresh_queue()
+        if self._worker_thread is not None:
+            self.task_status.setText("Current task is still running · queue cleared")
+
+    def _refresh_queue(self) -> None:
+        self.queue_list.clear()
+        for index, prompt in enumerate(self._pending_prompts, start=1):
+            summary = prompt.replace("\n", " ").strip()
+            item = QListWidgetItem(f"{index}. {summary[:96]}")
+            item.setToolTip(prompt)
+            self.queue_list.addItem(item)
+        count = len(self._pending_prompts)
+        self.queue_empty.setVisible(count == 0)
+        self.queue_list.setVisible(count > 0)
+        self.clear_queue_button.setEnabled(count > 0)
+        self.inspector_tabs.setTabText(
+            self.queue_tab_index, f"Queue ({count})" if count else "Queue"
+        )
+        self.queue_status.setText(f"{count} queued" if count else "")
+
+    @Slot()
+    def open_workspace_settings(self) -> None:
+        if self._worker_thread is not None:
+            return
+        dialog = WorkspaceSettingsDialog(
+            project_path=self.project.path if self.project else "",
+            approval_mode=self.approval_mode,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.approval_mode = dialog.approval_mode
+        self.profile_mode.setText(
+            f"{self.model.mode_label} · "
+            f"{'Full access' if self.approval_mode == 'full_access' else 'Ask approval'}"
+        )
+        if dialog.change_connection:
+            self.change_connection_requested.emit()
 
     @Slot()
     def cancel_task(self) -> None:
         if self._cancel_event:
             self._cancel_event.set()
-            self.task_status.setText("Stopping after the current API call…")
+            self._set_task_status("Stopping after the current API call…")
             self.cancel_button.setEnabled(False)
 
     @Slot(int)
@@ -519,17 +784,31 @@ class WorkspacePage(QWidget):
             self.model = profile
             self.capability_pill.setText(profile.mode_label)
             self.profile_model.setText(profile.display_name)
-            self.profile_mode.setText(profile.mode_label)
+            self.profile_mode.setText(
+                f"{profile.mode_label} · "
+                f"{'Full access' if self.approval_mode == 'full_access' else 'Ask approval'}"
+            )
             self.settings.write({"selected_model": profile.name})
 
     def _update_enabled_state(self) -> None:
         has_project = self.project is not None
         busy = self._worker_thread is not None
-        self.composer.setEnabled(has_project and not busy)
-        self.send_button.setEnabled(has_project and not busy)
+        self.composer.setEnabled(has_project)
+        self.send_button.setEnabled(has_project)
+        self.send_button.setText("Queue" if busy else "Send")
+        self.send_button.setToolTip(
+            "Add this task to the queue" if busy else "Send task to Nexora"
+        )
         self.new_task_button.setEnabled(has_project and not busy)
         self.add_project_button.setEnabled(not busy)
+        self.project_list.setEnabled(not busy)
         self.model_combo.setEnabled(not busy)
+        self.settings_button.setEnabled(not busy)
+        self.settings_button.setToolTip(
+            "Stop the current task before changing settings"
+            if busy
+            else "Workspace, approval, and Gemini settings"
+        )
         self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(busy)
 

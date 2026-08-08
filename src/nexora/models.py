@@ -3,6 +3,36 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+RETIRED_MODEL_PREFIXES = ("gemini-2.0-",)
+RETIRED_MODEL_IDS = frozenset(
+    {
+        "gemini-2.0-flash",
+        "gemini-3-pro-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-2.5-flash-preview-05-20",
+        "gemini-2.5-flash-preview-09-25",
+        "gemini-2.5-flash-image-preview",
+        "gemini-3.1-flash-image-preview",
+        "gemini-3-pro-image-preview",
+    }
+)
+PREFERRED_MODEL_ORDER = {
+    "gemini-3.6-flash": 0,
+    "gemini-3.5-flash": 1,
+    "gemini-3.5-flash-lite": 2,
+    "gemini-3.1-pro-preview-customtools": 3,
+    "gemini-3.1-pro-preview": 4,
+    "gemini-3.1-flash-lite": 5,
+    "gemini-2.5-flash": 10,
+    "gemini-2.5-pro": 11,
+    "gemini-2.5-flash-lite": 12,
+}
+
+
+def is_retired_model(model_name: str) -> bool:
+    short_name = model_name.removeprefix("models/").casefold()
+    return short_name in RETIRED_MODEL_IDS or short_name.startswith(RETIRED_MODEL_PREFIXES)
+
 
 class Capability(StrEnum):
     TEXT = "Text"
@@ -40,6 +70,24 @@ class ModelProfile:
     def capability_summary(self) -> str:
         ordered = [capability.value for capability in Capability if capability in self.capabilities]
         return " · ".join(ordered) or "Unknown"
+
+    @property
+    def is_recommended(self) -> bool:
+        return self.short_name in {"gemini-3.6-flash", "gemini-3.5-flash"}
+
+    @property
+    def choice_label(self) -> str:
+        return f"{self.display_name} · Recommended" if self.is_recommended else self.display_name
+
+    @property
+    def preference_rank(self) -> int:
+        explicit = PREFERRED_MODEL_ORDER.get(self.short_name)
+        if explicit is not None:
+            return explicit
+        lowered = self.short_name.casefold()
+        if "preview" in lowered or "exp" in lowered:
+            return 80
+        return 40
 
 
 def profile_from_api(model: object) -> ModelProfile:

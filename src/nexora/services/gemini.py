@@ -7,26 +7,71 @@ from threading import Event
 from typing import Any
 
 from nexora.agent.tools import ToolRunner, tool_declarations
-from nexora.models import Capability, Message, ModelProfile, profile_from_api
+from nexora.models import (
+    Capability,
+    Message,
+    ModelProfile,
+    is_retired_model,
+    profile_from_api,
+)
 
 
 class NexoraError(RuntimeError):
     pass
 
 
-def friendly_api_error(error: Exception) -> str:
+def friendly_api_error(error: Exception, model_name: str | None = None) -> str:
     text = str(error).lower()
-    if "api key" in text or "401" in text or "403" in text or "unauth" in text:
-        return "Gemini rejected this API key. Check it in Google AI Studio and try again."
     if "429" in text or "quota" in text or "rate limit" in text or "resource_exhausted" in text:
-        return "The Gemini free-tier limit is busy or exhausted. Wait a moment or select another model."
+        return (
+            "**Gemini quota exhausted (HTTP 429).**\n\n"
+            "This API key's Google Cloud project has reached a request, token, or daily limit. "
+            "Check the project's active limits in Google AI Studio, wait for the limit to reset, "
+            "or enable billing for higher limits. A different key from the same project shares "
+            "the same quota. [Open Gemini rate-limit help]"
+            "(https://ai.google.dev/gemini-api/docs/rate-limits)."
+        )
+    if "401" in text or "api key" in text or "unauth" in text:
+        return (
+            "**Gemini rejected the API key (HTTP 401).**\n\n"
+            "Create or copy a valid key from Google AI Studio, then reconnect Nexora."
+        )
+    if "403" in text or "permission_denied" in text:
+        return (
+            "**This Google Cloud project cannot use the selected Gemini model (HTTP 403).**\n\n"
+            "Check that the Gemini API is available for the project and region. Some current "
+            "models also require billing to be enabled."
+        )
     if "timeout" in text or "timed out" in text:
-        return "Gemini took too long to respond. Your prompt is preserved—retry when ready."
+        return (
+            "**Gemini timed out.**\n\n"
+            "The provider did not answer within 20 seconds. Check the connection and retry."
+        )
     if "network" in text or "connection" in text or "dns" in text:
-        return "Nexora could not reach Gemini. Check your connection and retry."
-    if "not found" in text or "404" in text or "unsupported" in text:
-        return "That model cannot perform this request. Select a compatible model and retry."
-    return "Gemini could not complete the request. Details: " + str(error)[:280]
+        return (
+            "**Nexora could not reach Gemini.**\n\n"
+            "Check the internet connection, VPN, or firewall, then retry the task."
+        )
+    if "not found" in text or "404" in text:
+        model = f" `{model_name}`" if model_name else ""
+        return (
+            f"**Gemini model{model} is unavailable (HTTP 404).**\n\n"
+            "The endpoint may be retired or unavailable to this Google Cloud project. Reconnect "
+            "Nexora to refresh the model list and choose a current recommended model. "
+            "[Check model deprecations](https://ai.google.dev/gemini-api/docs/deprecations)."
+        )
+    if "400" in text or "invalid_argument" in text or "unsupported" in text:
+        return (
+            "**Gemini rejected this agent request (HTTP 400).**\n\n"
+            "The model may not support custom tools or one of the request options. Reconnect to "
+            "refresh models, then choose a current model marked Write code mode. "
+            "[See current Gemini models](https://ai.google.dev/gemini-api/docs/models)."
+        )
+    return (
+        "**Gemini could not complete the request.**\n\n"
+        "Reconnect to refresh the available models, then retry. Provider detail: "
+        + str(error)[:240]
+    )
 
 
 class GeminiService:
@@ -49,6 +94,7 @@ class GeminiService:
             profiles = [
                 profile_from_api(model)
                 for model in self.client.models.list(config={"page_size": 1000})
+                if not is_retired_model(str(getattr(model, "name", "")))
             ]
         except Exception as error:
             raise NexoraError(friendly_api_error(error)) from error
@@ -61,6 +107,7 @@ class GeminiService:
             key=lambda profile: (
                 Capability.TOOLS not in profile.capabilities,
                 Capability.IMAGE in profile.capabilities,
+                profile.preference_rank,
                 profile.display_name.casefold(),
             )
         )
@@ -101,7 +148,6 @@ class GeminiService:
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=[types.Tool(function_declarations=declarations)],
-            temperature=0.2,
         )
 
         for turn in range(12):
@@ -115,7 +161,7 @@ class GeminiService:
                     config=config,
                 )
             except Exception as error:
-                raise NexoraError(friendly_api_error(error)) from error
+                raise NexoraError(friendly_api_error(error, model.short_name)) from error
 
             candidate = response.candidates[0] if getattr(response, "candidates", None) else None
             content = getattr(candidate, "content", None)
@@ -138,8 +184,15 @@ class GeminiService:
                 on_status(f"Running {call.name}")
                 result = runner.execute(str(call.name), arguments)
                 on_tool(str(call.name), arguments, result)
+                call_id = getattr(call, "id", None)
                 response_parts.append(
-                    types.Part.from_function_response(name=str(call.name), response=result)
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            id=str(call_id) if call_id else None,
+                            name=str(call.name),
+                            response=result,
+                        )
+                    )
                 )
             contents.append(types.Content(role="user", parts=response_parts))
 
@@ -163,7 +216,7 @@ class GeminiService:
                 model=model.short_name, contents=contents
             )
         except Exception as error:
-            raise NexoraError(friendly_api_error(error)) from error
+            raise NexoraError(friendly_api_error(error, model.short_name)) from error
         text = (getattr(response, "text", None) or "").strip()
         if not text:
             raise NexoraError("Gemini returned an empty response. Retry or select another model.")
