@@ -1,0 +1,44 @@
+# Nexora architecture
+
+Nexora separates the desktop surface, Gemini transport, agent loop, local tools,
+and persistence so each boundary can fail without taking down the application.
+
+```text
+PySide6 desktop
+    |
+    +-- onboarding -------- Gemini model discovery
+    +-- workspace --------- projects, conversations, activity, files
+    |       |
+    |       `-- worker thread
+    |              |
+    |              +-- GeminiService ---- model calls / image generation
+    |              `-- ToolRunner ------- guarded local operations
+    |
+    +-- SettingsStore ----- OS credential manager + non-secret JSON
+    `-- Storage ----------- local SQLite projects and conversations
+```
+
+## Boundaries
+
+- `ui/` owns presentation and main-thread state only.
+- `services/gemini.py` translates Gemini responses and normalizes provider errors.
+- `agent/tools.py` is the local trust boundary. Every path is resolved beneath
+  the selected project before an operation starts.
+- `services/storage.py` owns SQLite transactions and never stores credentials.
+- `config.py` stores the API key in the operating system credential manager. If
+  that backend is unavailable, the key remains in memory for the current session.
+
+## Agent loop
+
+The selected model receives project-safe function declarations. Nexora executes
+returned calls, appends structured function responses, and stops when the model
+returns text, the user cancels, or the 12-step safety limit is reached. Shell
+commands pause the worker and require explicit approval in the UI.
+
+## Image behavior
+
+`/image` uses the selected model when it advertises image capability. Otherwise,
+Nexora tries another image-capable model exposed by the same API key. If the
+account has none, it creates a local SVG placeholder that preserves the prompt.
+The conversation succeeds in all three cases and explains which path ran.
+

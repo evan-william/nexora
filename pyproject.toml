@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling", "editables>=0.3"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nexora-desktop"
+version = "0.1.0"
+description = "A local-first Gemini coding workspace for Windows."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "Evan William" }]
+dependencies = [
+  "google-genai>=1.33.0",
+  "keyring>=25.6.0",
+  "PySide6>=6.9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pyinstaller>=6.15.0",
+  "editables>=0.3",
+  "pytest>=8.4.0",
+  "pytest-cov>=6.2.0",
+  "ruff>=0.12.0",
+]
+
+[project.gui-scripts]
+nexora = "nexora.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nexora"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

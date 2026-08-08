@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.artifacts/
+.venv/
+
+# Builds
+build/
+dist/
+*.spec
+*.exe
+
+# Secrets and local state
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+nexora-data/
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Generated workspace artifacts
+nexora-generated/
