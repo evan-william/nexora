@@ -45,7 +45,7 @@ class SettingsStore:
             try:
                 payload = json.loads(self.paths.settings_file.read_text(encoding="utf-8"))
                 return payload if isinstance(payload, dict) else {}
-            except (OSError, json.JSONDecodeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 return {}
 
     def write(self, values: dict[str, Any]) -> None:
